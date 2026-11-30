@@ -89,61 +89,126 @@ def char_token_est(s: str) -> int:
 # ── Code smell detectors ─────────────────────────────────────────────────────
 
 
-def detect_code_smells(code_str: str) -> dict:
-    """Detect all 9 code smells. Returns {smell_name: 0/1}."""
-    empty = {s: 0 for s in SMELL_NAMES}
+import re
+from typing import Dict
+
+MAX_METHOD_LINES = 20
+MAX_PARAMS = 4
+INDENT_THRESHOLD = 16
+ALLOWED_NUMBERS = {"0", "1", "2", "3", "10", "100", "-1", "0.0", "1.0"}
+MIN_MAGIC_COUNT = 2
+MAX_LINE_LENGTH = 79
+MIN_COMMENTED_BLOCKS = 1
+ALLOWED_VARIABLES = {
+    "i",
+    "j",
+    "k",
+    "n",
+    "x",
+    "y",
+    "z",
+    "f",
+    "e",
+    "v",
+    "_",
+    "s",
+    "c",
+    "p",
+    "q",
+}
+
+
+def detect_code_smells(code_str: str) -> Dict[str, int]:
+    """Detect nine common code smells in a Python source string.
+
+    Args:
+        code_str: The source code to analyze.
+
+    Returns:
+        A dictionary mapping each smell name to 0 (absent) or 1 (present).
+
+    """
+    empty_result = {smell: 0 for smell in SMELL_NAMES}
     if not isinstance(code_str, str) or len(code_str.strip()) < 5:
-        return empty
+        return empty_result
 
     code = code_str.replace("\\n", "\n")
     lines = code.split("\n")
-    nonempty = [l for l in lines if l.strip()]
-    smells = {}
+    nonempty_lines = [line for line in lines if line.strip()]
 
-    # 1. Long Method
-    smells["long_method"] = int(len(nonempty) > 20)
+    return {
+        "long_method": _has_long_method(nonempty_lines),
+        "long_param_list": _has_long_param_list(code),
+        "deep_nesting": _has_deep_nesting(nonempty_lines),
+        "magic_numbers": _has_magic_numbers(code),
+        "no_docstring": _has_no_docstring(code),
+        "no_type_hints": _has_no_type_hints(code),
+        "long_lines": _has_long_lines(lines),
+        "commented_code": _has_commented_code(lines),
+        "poor_naming": _has_poor_naming(code),
+    }
 
-    # 2. Long Parameter List
-    sig = re.search(r"def\s+\w+\s*\(([^)]*)\)", code)
-    if sig:
-        params = [p.strip() for p in sig.group(1).split(",")
-                  if p.strip() and p.strip() not in ("self", "cls")]
-        smells["long_param_list"] = int(len(params) > 4)
-    else:
-        smells["long_param_list"] = 0
 
-    # 3. Deep Nesting
-    max_indent = max((len(l) - len(l.lstrip())) for l in nonempty) if nonempty else 0
-    smells["deep_nesting"] = int(max_indent >= 16)
+def _has_long_method(nonempty_lines: list[str]) -> int:
+    return int(len(nonempty_lines) > MAX_METHOD_LINES)
 
-    # 4. Magic Numbers
-    _allowed_nums = {"0", "1", "2", "3", "10", "100", "-1", "0.0", "1.0"}
-    nums = re.findall(r"(?<!\w)(\d+\.?\d*)(?!\w)", code)
-    magic = [n for n in nums if n not in _allowed_nums]
-    smells["magic_numbers"] = int(len(magic) > 2)
 
-    # 5. No Docstring
-    smells["no_docstring"] = int('"""' not in code and "'''" not in code)
+def _has_long_param_list(code: str) -> int:
+    signature_match = re.search(r"def\s+\w+\s*\(([^)]*)\)", code)
+    if not signature_match:
+        return 0
+    params = [
+        param.strip()
+        for param in signature_match.group(1).split(",")
+        if param.strip() and param.strip() not in ("self", "cls")
+    ]
+    return int(len(params) > MAX_PARAMS)
 
-    # 6. No Type Hints
-    smells["no_type_hints"] = int(not bool(re.search(
-        r"->\s*\w|:\s*(str|int|float|bool|None|list|dict|tuple|Any|Optional|List|Dict|Tuple)", code)))
 
-    # 7. Long Lines
-    smells["long_lines"] = int(any(len(l) > 79 for l in lines))
+def _has_deep_nesting(nonempty_lines: list[str]) -> int:
+    if not nonempty_lines:
+        return 0
+    max_indent = max(len(line) - len(line.lstrip()) for line in nonempty_lines)
+    return int(max_indent >= INDENT_THRESHOLD)
 
-    # 8. Commented-out Code
-    commented = [l for l in lines if re.match(
-        r"\s*#\s*(if |for |while |return |self\.|import |def |class |print\()", l)]
-    smells["commented_code"] = int(len(commented) >= 1)
 
-    # 9. Poor Naming
-    _allowed_vars = {"i", "j", "k", "n", "x", "y", "z", "f", "e", "v", "_", "s", "c", "p", "q"}
-    poor = [v for v in re.findall(r"\b([a-zA-Z])\s*(?:\+|-|\*|\/)?=(?!=)", code)
-            if v.lower() not in _allowed_vars]
-    smells["poor_naming"] = int(len(poor) > 1)
+def _has_magic_numbers(code: str) -> int:
+    numbers = re.findall(r"(?<!\w)(\d+\.?\d*)(?!\w)", code)
+    magic = [num for num in numbers if num not in ALLOWED_NUMBERS]
+    return int(len(magic) > MIN_MAGIC_COUNT)
 
-    return smells
+
+def _has_no_docstring(code: str) -> int:
+    return int('"""' not in code and "'''" not in code)
+
+
+def _has_no_type_hints(code: str) -> int:
+    type_hint_pattern = r"->\s*\w|:\s*(str|int|float|bool|None|list|dict|tuple|Any|Optional|List|Dict|Tuple)"
+    return int(not bool(re.search(type_hint_pattern, code)))
+
+
+def _has_long_lines(lines: list[str]) -> int:
+    return int(any(len(line) > MAX_LINE_LENGTH for line in lines))
+
+
+def _has_commented_code(lines: list[str]) -> int:
+    commented = [
+        line
+        for line in lines
+        if re.match(
+            r"\s*#\s*(if |for |while |return |self\.|import |def |class |print\()", line
+        )
+    ]
+    return int(len(commented) >= MIN_COMMENTED_BLOCKS)
+
+
+def _has_poor_naming(code: str) -> int:
+    poor_vars = [
+        var
+        for var in re.findall(r"\b([a-zA-Z])\s*(?:\+|-|\*|\/)?=(?!=)", code)
+        if var.lower() not in ALLOWED_VARIABLES
+    ]
+    return int(len(poor_vars) > 1)
 
 
 def count_smells(code_str: str) -> int:
@@ -177,57 +242,120 @@ def _safe_joblib_load(path):
         return None
 
 
-def _load_models():
-    global _models_loaded, _q_regressors, _q_scaler, _q_le, _q_stats, _q_meta
-    global _m_time, _m_tokens, _m_scaler, _m_le, _m_stats, _m_meta, _prices
+import csv
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+# Constants for model names and prefixes
+QUALITY_MODEL_NAMES: List[str] = [
+    "ridge_regression",
+    "decision_tree",
+    "random_forest",
+    "gradient_boosting",
+    "xgboost",
+    "svr",
+]
+
+METRICS_MODEL_NAMES: List[str] = [
+    "ridge",
+    "random_forest",
+    "gradient_boosting",
+    "xgboost",
+]
+
+METRICS_PREFIXES: List[tuple[Dict[str, Any], str]] = []  # Filled at runtime
+
+
+def _load_quality_models() -> None:
+    """Load quality regressors and related artifacts."""
+    global _q_regressors, _q_scaler, _q_le, _q_stats, _q_meta
+
+    for name in QUALITY_MODEL_NAMES:
+        model_path: Path = MODELS_DIR / f"quality_{name}.pkl"
+        if model_path.exists():
+            loaded = _safe_joblib_load(model_path)
+            if loaded is not None:
+                _q_regressors[name] = loaded
+
+    _q_scaler = _safe_joblib_load(MODELS_DIR / "quality_scaler.pkl")
+    _q_le = _safe_joblib_load(MODELS_DIR / "quality_label_encoder.pkl")
+    _q_stats = _safe_joblib_load(MODELS_DIR / "quality_stats.pkl")
+    _q_meta = _safe_joblib_load(MODELS_DIR / "quality_meta.pkl")
+
+
+def _load_metrics_models() -> None:
+    """Load metrics regressors and related artifacts."""
+    global _m_time, _m_tokens, _m_scaler, _m_le, _m_stats, _m_meta
+
+    prefixes: List[tuple[Dict[str, Any], str]] = [
+        (_m_time, "metrics_time"),
+        (_m_tokens, "metrics_tokens"),
+    ]
+
+    for name in METRICS_MODEL_NAMES:
+        for container, prefix in prefixes:
+            model_path: Path = MODELS_DIR / f"{prefix}_{name}.pkl"
+            if model_path.exists():
+                loaded = _safe_joblib_load(model_path)
+                if loaded is not None:
+                    container[name] = loaded
+
+    _m_scaler = _safe_joblib_load(MODELS_DIR / "metrics_scaler.pkl")
+    _m_le = _safe_joblib_load(MODELS_DIR / "metrics_label_encoder.pkl")
+    _m_stats = _safe_joblib_load(MODELS_DIR / "metrics_stats.pkl")
+    _m_meta = _safe_joblib_load(MODELS_DIR / "metrics_meta.pkl")
+
+
+def _load_prices() -> None:
+    """Load pricing information from CSV into the _prices dictionary."""
+    global _prices
+
+    prices_path: Path = SCRIPT_DIR / "price.csv"
+    if not prices_path.exists():
+        return
+
+    with open(str(prices_path), newline="") as file_handle:
+        reader = csv.DictReader(file_handle)
+        for row in reader:
+            key: Optional[str] = (
+                row.get("Model Family")
+                or row.get("Model")
+                or row.get("model")
+            )
+            input_val: Optional[str] = row.get("Input") or row.get("input")
+            if not key or not input_val:
+                continue
+
+            numbers = re.findall(r"[0-9]+\.?[0-9]*(?:e[+-]?\d+)?", input_val.strip())
+            try:
+                values = [float(num) for num in numbers]
+                if values:
+                    _prices[key.strip()] = sum(values) / len(values)
+            except Exception:
+                continue
+
+
+def _load_models() -> None:
+    """Load all model artifacts and pricing data if not already loaded.
+
+    This function populates global dictionaries and variables with
+    regressors, scalers, label encoders, statistics, metadata, and price
+    information. It is safe to call multiple times; subsequent calls are
+    no‑ops after the first successful load.
+
+    Raises:
+        Any exception raised by the underlying loading utilities is
+        propagated to the caller.
+    """
+    global _models_loaded
 
     if _models_loaded:
         return
 
-    # Quality regressors (best-effort)
-    for name in ["ridge_regression", "decision_tree", "random_forest",
-                 "gradient_boosting", "xgboost", "svr"]:
-        fpath = MODELS_DIR / f"quality_{name}.pkl"
-        loaded = _safe_joblib_load(fpath) if fpath.exists() else None
-        if loaded is not None:
-            _q_regressors[name] = loaded
-
-    _q_scaler   = _safe_joblib_load(MODELS_DIR / "quality_scaler.pkl")
-    _q_le       = _safe_joblib_load(MODELS_DIR / "quality_label_encoder.pkl")
-    _q_stats    = _safe_joblib_load(MODELS_DIR / "quality_stats.pkl")
-    _q_meta     = _safe_joblib_load(MODELS_DIR / "quality_meta.pkl")
-
-    # Metrics regressors (best-effort)
-    for name in ["ridge", "random_forest", "gradient_boosting", "xgboost"]:
-        for d, prefix in [(_m_time, "metrics_time"), (_m_tokens, "metrics_tokens")]:
-            fpath = MODELS_DIR / f"{prefix}_{name}.pkl"
-            loaded = _safe_joblib_load(fpath) if fpath.exists() else None
-            if loaded is not None:
-                d[name] = loaded
-
-    _m_scaler = _safe_joblib_load(MODELS_DIR / "metrics_scaler.pkl")
-    _m_le     = _safe_joblib_load(MODELS_DIR / "metrics_label_encoder.pkl")
-    _m_stats  = _safe_joblib_load(MODELS_DIR / "metrics_stats.pkl")
-    _m_meta   = _safe_joblib_load(MODELS_DIR / "metrics_meta.pkl")
-
-    # Load prices
-    prices_path = SCRIPT_DIR / "price.csv"
-    if prices_path.exists():
-        with open(str(prices_path), newline="") as fh:
-            reader = csv.DictReader(fh)
-            for row in reader:
-                key = row.get("Model Family") or row.get("Model") or row.get("model")
-                inp = row.get("Input") or row.get("input")
-                if not key or not inp:
-                    continue
-                s = str(inp).strip()
-                nums = re.findall(r"[0-9]+\.?[0-9]*(?:e[+-]?\d+)?", s)
-                try:
-                    vals = [float(x) for x in nums]
-                    if vals:
-                        _prices[key.strip()] = sum(vals) / len(vals)
-                except Exception:
-                    continue
+    _load_quality_models()
+    _load_metrics_models()
+    _load_prices()
 
     _models_loaded = True
 
@@ -235,57 +363,157 @@ def _load_models():
 # ── Feature engineering ──────────────────────────────────────────────────────
 
 
-def quality_features(orig_code: str, refact_code: str, func_name: str,
-                     model_enc: int) -> np.ndarray:
-    """Build 50 features (19 structural + 31 smell) for quality prediction."""
-    q_stats = _q_stats
+import numpy as np
 
-    orig_line_count = float(count_lines(orig_code))
-    long_method_flag = int(orig_line_count > 15)
-    refact_line_count = float(count_lines(refact_code))
-    line_delta = orig_line_count - refact_line_count
-    line_delta_ratio = line_delta / (orig_line_count + 1)
-    hfi = has_future_import(refact_code)
-    hds = has_docstring(refact_code)
-    hth = has_type_hints(refact_code)
-    complexity_proxy = count_keywords(refact_code)
-    orig_complexity = count_keywords(orig_code)
-    complexity_delta = orig_complexity - complexity_proxy
-    func_name_len = len(str(func_name))
-    is_private = int(str(func_name).startswith("_") and not str(func_name).startswith("__"))
-    is_dunder = int(str(func_name).startswith("__") and str(func_name).endswith("__"))
-    is_test_func = int(str(func_name).startswith("test"))
-    repo_avg_lines = float(q_stats.get("global_repo_mean", orig_line_count))
-    file_avg_lines = float(q_stats.get("global_file_mean", orig_line_count))
-    global_max = float(q_stats.get("global_max_lines", max(orig_line_count, 1)))
-    norm_line_count = orig_line_count / (global_max + 1)
+# Constants
+LONG_METHOD_THRESHOLD = 15
+SMALL_EPSILON = 1.0  # used to avoid division by zero
 
-    structural = [
-        orig_line_count, long_method_flag, refact_line_count, line_delta,
-        line_delta_ratio, hfi, hds, hth,
-        complexity_proxy, orig_complexity, complexity_delta,
-        func_name_len, is_private, is_dunder, is_test_func,
-        repo_avg_lines, file_avg_lines, norm_line_count,
-        model_enc,
+
+def _compute_structural_features(
+    original: str,
+    refactored: str,
+    function_name: str,
+    model_encoding: int,
+    repo_stats: dict,
+) -> list[float]:
+    """Calculate structural features for a function.
+
+    Args:
+        original: Original source code of the function.
+        refactored: Refactored source code of the function.
+        function_name: Name of the function.
+        model_encoding: Integer encoding used by the model.
+        repo_stats: Dictionary with repository statistics.
+
+    Returns:
+        List of 19 float structural feature values.
+    """
+    orig_lines = float(count_lines(original))
+    refact_lines = float(count_lines(refactored))
+
+    long_method = int(orig_lines > LONG_METHOD_THRESHOLD)
+    line_delta = orig_lines - refact_lines
+    line_delta_ratio = line_delta / (orig_lines + SMALL_EPSILON)
+
+    has_future = int(has_future_import(refactored))
+    has_doc = int(has_docstring(refactored))
+    has_type = int(has_type_hints(refactored))
+
+    proxy_complexity = float(count_keywords(refactored))
+    orig_complexity = float(count_keywords(original))
+    complexity_delta = orig_complexity - proxy_complexity
+
+    name_len = float(len(str(function_name)))
+    is_private = int(str(function_name).startswith("_")
+                     and not str(function_name).startswith("__"))
+    is_dunder = int(str(function_name).startswith("__")
+                    and str(function_name).endswith("__"))
+    is_test = int(str(function_name).startswith("test"))
+
+    repo_avg = float(repo_stats.get("global_repo_mean", orig_lines))
+    file_avg = float(repo_stats.get("global_file_mean", orig_lines))
+    global_max = float(repo_stats.get("global_max_lines", max(orig_lines, 1)))
+    norm_line_count = orig_lines / (global_max + SMALL_EPSILON)
+
+    return [
+        orig_lines,
+        long_method,
+        refact_lines,
+        line_delta,
+        line_delta_ratio,
+        has_future,
+        has_doc,
+        has_type,
+        proxy_complexity,
+        orig_complexity,
+        complexity_delta,
+        name_len,
+        is_private,
+        is_dunder,
+        is_test,
+        repo_avg,
+        file_avg,
+        norm_line_count,
+        float(model_encoding),
     ]
 
-    # Smell features (31)
-    orig_smells = detect_code_smells(orig_code)
-    refact_smells = detect_code_smells(refact_code)
 
-    orig_smell_count = sum(orig_smells.values())
-    refact_smell_count = sum(refact_smells.values())
-    smell_reduction = max(0, orig_smell_count - refact_smell_count)
-    smell_reduction_ratio = smell_reduction / (orig_smell_count + 1)
+def _compute_smell_features(
+    original: str,
+    refactored: str,
+) -> list[float]:
+    """Calculate smell‑related features for a function.
 
-    smell_agg = [orig_smell_count, refact_smell_count, smell_reduction, smell_reduction_ratio]
-    orig_per = [orig_smells[s] for s in SMELL_NAMES]
-    refact_per = [refact_smells[s] for s in SMELL_NAMES]
-    fixed_per = [max(0, orig_smells[s] - refact_smells[s]) for s in SMELL_NAMES]
+    Args:
+        original: Original source code of the function.
+        refactored: Refactored source code of the function.
 
-    smell_features = smell_agg + orig_per + refact_per + fixed_per
+    Returns:
+        List of 31 float smell feature values.
+    """
+    orig_smells = detect_code_smells(original)
+    refact_smells = detect_code_smells(refactored)
 
-    return np.array([structural + smell_features], dtype=float)
+    orig_total = float(sum(orig_smells.values()))
+    refact_total = float(sum(refact_smells.values()))
+    reduction = max(0, orig_total - refact_total)
+    reduction_ratio = reduction / (orig_total + SMALL_EPSILON)
+
+    agg_features = [
+        orig_total,
+        refact_total,
+        reduction,
+        reduction_ratio,
+    ]
+
+    orig_per = [float(orig_smells[name]) for name in SMELL_NAMES]
+    refact_per = [float(refact_smells[name]) for name in SMELL_NAMES]
+    fixed_per = [
+        float(max(0, orig_smells[name] - refact_smells[name]))
+        for name in SMELL_NAMES
+    ]
+
+    return agg_features + orig_per + refact_per + fixed_per
+
+
+def quality_features(
+    orig_code: str,
+    refact_code: str,
+    func_name: str,
+    model_enc: int,
+) -> np.ndarray:
+    """Build a 50‑dimensional feature vector for quality prediction.
+
+    Args:
+        orig_code: Original function source code.
+        refact_code: Refactored function source code.
+        func_name: Name of the function.
+        model_enc: Integer encoding for the model.
+
+    Returns:
+        NumPy array of shape (1, 50) containing float features.
+
+    Raises:
+        KeyError: If required repository statistics are missing.
+    """
+    repo_stats = _q_stats  # Global repository statistics
+
+    structural = _compute_structural_features(
+        original=orig_code,
+        refactored=refact_code,
+        function_name=func_name,
+        model_encoding=model_enc,
+        repo_stats=repo_stats,
+    )
+
+    smells = _compute_smell_features(
+        original=orig_code,
+        refactored=refact_code,
+    )
+
+    feature_vector = structural + smells
+    return np.array([feature_vector], dtype=float)
 
 
 def metrics_features(orig_code: str, refact_code: str, func_name: str,
@@ -331,95 +559,235 @@ def metrics_features(orig_code: str, refact_code: str, func_name: str,
 # ── Prediction ───────────────────────────────────────────────────────────────
 
 
-def predict_all_llms(orig_code: str, func_name: str = "unknown_function") -> dict:
-    """
-    For each of the 5 LLMs, predict quality score, generation time, tokens,
-    and cost. Returns a dict keyed by model name.
+import numpy as np
+from typing import Any, Dict, List, Optional, Tuple
 
-    Uses original code as proxy for refactored code (since we haven't
-    actually refactored yet — delta features will be zero).
-    Falls back to sensible defaults if ML models fail to load.
+# Default values used when models or data are unavailable
+DEFAULT_QUALITY_SCORE = 5.0
+DEFAULT_PRED_TIME_MS = 2000
+DEFAULT_PRED_TOKENS = 500
+
+
+def _encode_model(
+    model_name: str,
+    label_encoder: Optional[Any],
+    fallback_order: List[str],
+) -> int:
+    """Encode a model name using a label encoder or its index in fallback_order."""
+    try:
+        if label_encoder is not None:
+            return int(label_encoder.transform([model_name])[0])
+    except Exception:
+        pass
+    return fallback_order.index(model_name)
+
+
+def _predict_quality(
+    orig_code: str,
+    refact_proxy: str,
+    func_name: str,
+    model_enc: int,
+    models_available: bool,
+    best_q_safe: str,
+    best_q_name: str,
+    q_regressors: Dict[str, Any],
+    q_scaler: Optional[Any],
+    q_scaled_models: List[str],
+) -> float:
+    """Return a quality score between 0 and 10."""
+    if not (models_available and best_q_safe in q_regressors):
+        return DEFAULT_QUALITY_SCORE
+
+    features = quality_features(orig_code, refact_proxy, func_name, model_enc)
+    reg = q_regressors[best_q_safe]
+
+    try:
+        if q_scaler is not None and best_q_name in q_scaled_models:
+            features_input = q_scaler.transform(features)
+        else:
+            features_input = features
+        raw = reg.predict(features_input)[0]
+        return float(np.clip(raw, 0.0, 10.0))
+    except Exception:
+        return DEFAULT_QUALITY_SCORE
+
+
+def _predict_metrics(
+    orig_code: str,
+    refact_proxy: str,
+    func_name: str,
+    model_enc: int,
+    metrics_available: bool,
+    best_time_name: str,
+    best_tokens_name: str,
+    time_regressors: Dict[str, Any],
+    token_regressors: Dict[str, Any],
+) -> Tuple[int, int]:
+    """Return predicted time (ms) and token count."""
+    if not metrics_available:
+        return DEFAULT_PRED_TIME_MS, DEFAULT_PRED_TOKENS
+
+    features = metrics_features(orig_code, refact_proxy, func_name, model_enc)
+    time_reg = time_regressors.get(best_time_name)
+    token_reg = token_regressors.get(best_tokens_name)
+
+    if time_reg is None or token_reg is None:
+        return DEFAULT_PRED_TIME_MS, DEFAULT_PRED_TOKENS
+
+    try:
+        pred_time = int(np.expm1(time_reg.predict(features)[0]))
+        pred_tokens = int(np.expm1(token_reg.predict(features)[0]))
+        return pred_time, pred_tokens
+    except Exception:
+        return DEFAULT_PRED_TIME_MS, DEFAULT_PRED_TOKENS
+
+
+def _get_price_per_token(
+    model_name: str,
+    prices: Dict[str, Any],
+) -> float:
+    """Resolve the price per token for a given model."""
+    try:
+        price = float(prices.get(model_name, 0.0))
+        if price != 0.0:
+            return price
+        for key, value in prices.items():
+            normalized_key = key.lower().replace(" ", "_")
+            if (
+                normalized_key == model_name
+                or model_name in normalized_key
+                or normalized_key in model_name
+            ):
+                return float(value)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _normalize_array(arr: np.ndarray) -> np.ndarray:
+    """Scale array to [0, 1]; return 0.5 when all values are equal."""
+    rng = arr.max() - arr.min()
+    if rng > 0:
+        return (arr - arr.min()) / rng
+    return np.full_like(arr, 0.5, dtype=float)
+
+
+def _compute_composite_score(results: Dict[str, Dict[str, Any]]) -> None:
+    """Add a composite score (0‑100) to each LLM entry in results."""
+    llm_names = list(results.keys())
+    scores = np.array(
+        [results[l]["quality_score"] for l in llm_names], dtype=float
+    )
+    times = np.array(
+        [results[l]["pred_time_ms"] for l in llm_names], dtype=float
+    )
+    tokens = np.array(
+        [results[l]["pred_tokens"] for l in llm_names], dtype=float
+    )
+    costs = np.array(
+        [results[l].get("pred_cost", 0.0) for l in llm_names], dtype=float
+    )
+
+    norm_scores = _normalize_array(scores)
+    norm_costs = _normalize_array(costs)
+    norm_times = _normalize_array(times)
+    norm_tokens = _normalize_array(tokens)
+
+    composite = (
+        0.50 * norm_scores
+        + 0.20 * (1.0 - norm_costs)
+        + 0.20 * (1.0 - norm_times)
+        + 0.10 * (1.0 - norm_tokens)
+    ) * 100.0
+
+    for idx, name in enumerate(llm_names):
+        results[name]["composite"] = float(composite[idx])
+
+
+def predict_all_llms(
+    orig_code: str,
+    func_name: str = "unknown_function",
+) -> Dict[str, Dict[str, Any]]:
+    """Predict quality, time, token usage and cost for each LLM.
+
+    Args:
+        orig_code: Original source code string.
+        func_name: Name of the function being evaluated.
+
+    Returns:
+        A dictionary keyed by LLM name. Each value contains:
+            quality_score, pred_time_ms, pred_tokens, pred_cost,
+            price_per_token, openrouter_slug, display_name, composite.
+
+    Raises:
+        Any exception raised by underlying model loading is caught and
+        defaults are used instead.
     """
     _load_models()
     refact_proxy = orig_code
 
-    # Defaults when models are unavailable
     models_available = bool(_q_regressors) and _q_scaler is not None and _q_le is not None
     metrics_available = bool(_m_time) and _m_scaler is not None and _m_le is not None
 
     if models_available and _q_meta is not None:
         best_q_name = _q_meta["best_model"]
         best_q_safe = best_q_name.lower().replace(" ", "_")
-        q_scaled_models = _q_stats.get("scaled_models", ["Ridge Regression", "SVR"]) if _q_stats is not None else []
+        q_scaled_models = (
+            _q_stats.get("scaled_models", ["Ridge Regression", "SVR"])
+            if _q_stats is not None
+            else []
+        )
     else:
         best_q_name = ""
         best_q_safe = ""
         q_scaled_models = []
 
     if metrics_available and _m_meta is not None:
-        best_time_name = _m_meta.get("best_time_model", "gradient_boosting").lower().replace(" ", "_")
-        best_tokens_name = _m_meta.get("best_tokens_model", "gradient_boosting").lower().replace(" ", "_")
+        best_time_name = (
+            _m_meta.get("best_time_model", "gradient_boosting")
+            .lower()
+            .replace(" ", "_")
+        )
+        best_tokens_name = (
+            _m_meta.get("best_tokens_model", "gradient_boosting")
+            .lower()
+            .replace(" ", "_")
+        )
     else:
         best_time_name = ""
         best_tokens_name = ""
 
-    results = {}
+    results: Dict[str, Dict[str, Any]] = {}
     for llm in MODEL_ORDER:
-        try:
-            q_enc = int(_q_le.transform([llm])[0]) if _q_le is not None else MODEL_ORDER.index(llm)
-        except Exception:
-            q_enc = MODEL_ORDER.index(llm)
-        try:
-            m_enc = int(_m_le.transform([llm])[0]) if _m_le is not None else MODEL_ORDER.index(llm)
-        except Exception:
-            m_enc = MODEL_ORDER.index(llm)
+        q_enc = _encode_model(llm, _q_le, MODEL_ORDER)
+        m_enc = _encode_model(llm, _m_le, MODEL_ORDER)
 
-        # Quality score (0-10)
-        if models_available and best_q_safe in _q_regressors:
-            qX = quality_features(orig_code, refact_proxy, func_name, q_enc)
-            reg = _q_regressors[best_q_safe]
-            try:
-                if _q_scaler is not None and best_q_name in q_scaled_models:
-                    qX_input = _q_scaler.transform(qX)
-                else:
-                    qX_input = qX
-                quality_score = float(np.clip(reg.predict(qX_input)[0], 0.0, 10.0))
-            except Exception:
-                quality_score = 5.0
-        else:
-            quality_score = 5.0  # fallback default
+        quality_score = _predict_quality(
+            orig_code,
+            refact_proxy,
+            func_name,
+            q_enc,
+            models_available,
+            best_q_safe,
+            best_q_name,
+            _q_regressors,
+            _q_scaler,
+            q_scaled_models,
+        )
 
-        # Metrics (time + tokens)
-        if metrics_available:
-            mX = metrics_features(orig_code, refact_proxy, func_name, m_enc)
-            time_reg = _m_time.get(best_time_name)
-            tokens_reg = _m_tokens.get(best_tokens_name)
-            if time_reg is not None and tokens_reg is not None:
-                try:
-                    pred_time_ms = int(np.expm1(time_reg.predict(mX)[0]))
-                    pred_tokens = int(np.expm1(tokens_reg.predict(mX)[0]))
-                except Exception:
-                    pred_time_ms = 2000
-                    pred_tokens = 500
-            else:
-                pred_time_ms = 2000
-                pred_tokens = 500
-        else:
-            pred_time_ms = 2000
-            pred_tokens = 500
+        pred_time_ms, pred_tokens = _predict_metrics(
+            orig_code,
+            refact_proxy,
+            func_name,
+            m_enc,
+            metrics_available,
+            best_time_name,
+            best_tokens_name,
+            _m_time,
+            _m_tokens,
+        )
 
-        # Cost
-        price_per_token = 0.0
-        try:
-            price_per_token = float(_prices.get(llm, 0.0))
-            if price_per_token == 0.0:
-                for k, v in _prices.items():
-                    kn = k.lower().replace(" ", "_")
-                    if kn == llm or llm in kn or kn in llm:
-                        price_per_token = float(v)
-                        break
-        except Exception:
-            price_per_token = 0.0
+        price_per_token = _get_price_per_token(llm, _prices)
 
         results[llm] = {
             "quality_score": quality_score,
@@ -431,27 +799,7 @@ def predict_all_llms(orig_code: str, func_name: str = "unknown_function") -> dic
             "display_name": MODEL_DISPLAY.get(llm, llm),
         }
 
-    # Compute composite score (0-100)
-    llms = list(results.keys())
-    scores = np.array([results[l]["quality_score"] for l in llms], dtype=float)
-    times = np.array([results[l]["pred_time_ms"] for l in llms], dtype=float)
-    tokens = np.array([results[l]["pred_tokens"] for l in llms], dtype=float)
-    costs = np.array([results[l].get("pred_cost", 0.0) for l in llms], dtype=float)
-
-    def norm(arr):
-        r = arr.max() - arr.min()
-        return (arr - arr.min()) / r if r > 0 else np.full_like(arr, 0.5)
-
-    composite = (
-        0.50 * norm(scores)
-        + 0.20 * (1.0 - norm(costs))
-        + 0.20 * (1.0 - norm(times))
-        + 0.10 * (1.0 - norm(tokens))
-    ) * 100.0
-
-    for i, llm in enumerate(llms):
-        results[llm]["composite"] = float(composite[i])
-
+    _compute_composite_score(results)
     return results
 
 

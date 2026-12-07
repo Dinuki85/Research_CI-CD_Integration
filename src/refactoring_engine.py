@@ -59,60 +59,106 @@ Return ONLY the refactored Python code. No explanations, no markdown code fences
 ```"""
 
 
-def refactor_function(code: str, model_key: str, api_key: str,
-                      api_url: str = DEFAULT_API_URL,
-                      max_retries: int = 3,
-                      timeout: int = 120) -> dict:
-    """
-    Refactor a Python function using the specified LLM via OpenRouter API.
+import time
+from typing import Any, Dict, Optional
 
-    Args:
-        code: The Python function source code to refactor.
-        model_key: One of the MODEL_ORDER keys (e.g. "claude_opus").
-        api_key: OpenRouter API key.
-        api_url: OpenRouter API endpoint.
-        max_retries: Number of retries on failure.
-        timeout: API request timeout in seconds.
+import requests
 
-    Returns:
-        {
-            "success": bool,
-            "refactored_code": str or None,
-            "model_key": str,
-            "model_slug": str,
-            "error": str or None,
-            "usage": dict or None,  # tokens used if available
-        }
-    """
-    model_slug = OPENROUTER_MODEL_MAP.get(model_key, model_key)
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_TIMEOUT = 120
+RATE_LIMIT_BACKOFF_BASE = 5
+RATE_LIMIT_MAX_WAIT = 60
+RETRY_WAIT = 2
+TIMEOUT_WAIT = 3
+CONNECTION_WAIT = 5
+TEMPERATURE = 0.3
+MAX_TOKENS = 4000
 
-    prompt = REFACTOR_PROMPT_TEMPLATE.format(code=code)
 
-    headers = {
+def _build_headers(api_key: str) -> Dict[str, str]:
+    """Create request headers for OpenRouter API."""
+    return {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": "https://github.com/coderefactor-ai",
         "X-Title": "CodeRefactor AI Pipeline",
     }
 
-    payload = {
+
+def _build_payload(model_slug: str, prompt: str) -> Dict[str, Any]:
+    """Create JSON payload for the API request."""
+    return {
         "model": model_slug,
         "messages": [
             {
                 "role": "system",
-                "content": "You are an expert Python code refactoring assistant. Return ONLY clean Python code with no explanations or markdown fences.",
+                "content": (
+                    "You are an expert Python code refactoring assistant. "
+                    "Return ONLY clean Python code with no explanations or markdown fences."
+                ),
             },
-            {
-                "role": "user",
-                "content": prompt,
-            },
+            {"role": "user", "content": prompt},
         ],
-        "temperature": 0.3,  # low temperature for consistent refactoring
-        "max_tokens": 4000,
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
     }
 
-    last_error = None
-    for attempt in range(1, max_retries + 1):
+
+def _extract_refactored_code(data: Dict[str, Any]) -> Optional[str]:
+    """Return cleaned refactored code from API response or None."""
+    choices = data.get("choices", [])
+    if not choices:
+        return None
+    raw_code = choices[0].get("message", {}).get("content", "").strip()
+    return _clean_code_output(raw_code)
+
+
+def _handle_rate_limit(retry_number: int) -> None:
+    """Sleep according to exponential backoff when rate limited."""
+    wait_seconds = min(2 ** retry_number * RATE_LIMIT_BACKOFF_BASE, RATE_LIMIT_MAX_WAIT)
+    print(f"    Rate limited. Waiting {wait_seconds}s...")
+    time.sleep(wait_seconds)
+
+
+def refactor_function(
+    code: str,
+    model_key: str,
+    api_key: str,
+    api_url: str = DEFAULT_API_URL,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> Dict[str, Any]:
+    """Refactor a Python function using an LLM via the OpenRouter API.
+
+    Args:
+        code: Source code of the Python function to refactor.
+        model_key: Identifier for the desired model (e.g., "claude_opus").
+        api_key: OpenRouter API key.
+        api_url: Endpoint URL for the OpenRouter API.
+        max_retries: Maximum number of request attempts on failure.
+        timeout: HTTP request timeout in seconds.
+
+    Returns:
+        A dictionary containing:
+            success (bool): Whether the refactoring succeeded.
+            refactored_code (str | None): The cleaned refactored code.
+            model_key (str): The original model key supplied.
+            model_slug (str): Resolved model slug used for the request.
+            error (str | None): Error message if the request failed.
+            usage (dict | None): Token usage information from the API.
+
+    Raises:
+        None.
+    """
+    model_slug = OPENROUTER_MODEL_MAP.get(model_key, model_key)
+    prompt = REFACTOR_PROMPT_TEMPLATE.format(code=code)
+
+    headers = _build_headers(api_key)
+    payload = _build_payload(model_slug, prompt)
+
+    last_error_msg: Optional[str] = None
+
+    for retry_number in range(1, max_retries + 1):
         try:
             response = requests.post(
                 api_url,
@@ -122,32 +168,23 @@ def refactor_function(code: str, model_key: str, api_key: str,
             )
 
             if response.status_code == 429:
-                # Rate limited - exponential backoff
-                wait = min(2 ** attempt * 5, 60)
-                print(f"    Rate limited. Waiting {wait}s...")
-                time.sleep(wait)
+                _handle_rate_limit(retry_number)
                 continue
 
             if response.status_code != 200:
-                last_error = f"HTTP {response.status_code}: {response.text[:200]}"
-                if attempt < max_retries:
-                    time.sleep(2)
+                last_error_msg = f"HTTP {response.status_code}: {response.text[:200]}"
+                if retry_number < max_retries:
+                    time.sleep(RETRY_WAIT)
                 continue
 
             data = response.json()
+            refactored = _extract_refactored_code(data)
 
-            # Extract refactored code
-            choices = data.get("choices", [])
-            if not choices:
-                last_error = "No choices in response"
+            if refactored is None:
+                last_error_msg = "No refactored code returned"
+                if retry_number < max_retries:
+                    time.sleep(RETRY_WAIT)
                 continue
-
-            refactored = choices[0].get("message", {}).get("content", "").strip()
-
-            # Clean up markdown fences if the model ignored instructions
-            refactored = _clean_code_output(refactored)
-
-            usage = data.get("usage", None)
 
             return {
                 "success": True,
@@ -155,30 +192,30 @@ def refactor_function(code: str, model_key: str, api_key: str,
                 "model_key": model_key,
                 "model_slug": model_slug,
                 "error": None,
-                "usage": usage,
+                "usage": data.get("usage"),
             }
 
         except requests.exceptions.Timeout:
-            last_error = f"Request timeout (attempt {attempt}/{max_retries})"
-            if attempt < max_retries:
-                time.sleep(3)
+            last_error_msg = f"Request timeout (attempt {retry_number}/{max_retries})"
+            if retry_number < max_retries:
+                time.sleep(TIMEOUT_WAIT)
 
-        except requests.exceptions.ConnectionError as e:
-            last_error = f"Connection error: {e}"
-            if attempt < max_retries:
-                time.sleep(5)
+        except requests.exceptions.ConnectionError as exc:
+            last_error_msg = f"Connection error: {exc}"
+            if retry_number < max_retries:
+                time.sleep(CONNECTION_WAIT)
 
-        except Exception as e:
-            last_error = f"Unexpected error: {e}"
-            if attempt < max_retries:
-                time.sleep(2)
+        except Exception as exc:
+            last_error_msg = f"Unexpected error: {exc}"
+            if retry_number < max_retries:
+                time.sleep(RETRY_WAIT)
 
     return {
         "success": False,
         "refactored_code": None,
         "model_key": model_key,
         "model_slug": model_slug,
-        "error": last_error,
+        "error": last_error_msg,
         "usage": None,
     }
 

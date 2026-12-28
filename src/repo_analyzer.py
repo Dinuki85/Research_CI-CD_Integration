@@ -86,50 +86,87 @@ class FunctionExtractor(ast.NodeVisitor):
         self.source_lines = source_code.split("\n")
         self.functions: List[Dict] = []
 
-    def _extract_function_info(self, node: ast.FunctionDef, parent_class: Optional[str] = None) -> Dict:
-        """Extract function metadata and source code."""
-        start_line = node.lineno - 1  # 0-indexed
-        end_line = node.end_lineno if hasattr(node, "end_lineno") else start_line + 1
+import ast
+from typing import Any, Dict, List, Optional
 
-        # Extract the exact source code for this function
-        source_lines = self.source_lines[start_line:end_line]
-        source_code = "\n".join(source_lines)
 
-        # Get decorators
-        decorators = []
-        for decorator in node.decorator_list:
-            if isinstance(decorator, ast.Name):
-                decorators.append(decorator.id)
-            elif isinstance(decorator, ast.Attribute):
-                decorators.append(f"{ast.dump(decorator)}")
+DEFAULT_START_LINE_OFFSET = 1  # Convert from 0‑based to 1‑based line numbers
 
-        # Get parameters
-        params = []
-        for arg in node.args.args:
-            params.append(arg.arg)
 
-        # Determine if it's a method (first param is self/cls) or nested
-        is_method = bool(params and params[0] in ("self", "cls"))
-        is_nested = parent_class is not None and not is_method  # method in class
+def _extract_source_code(self, start: int, end: int) -> str:
+    """Return the source code slice for the given line range."""
+    lines = self.source_lines[start:end]
+    return "\n".join(lines)
 
-        full_name = f"{parent_class}.{node.name}" if parent_class else node.name
 
-        return {
-            "name": node.name,
-            "full_name": full_name,
-            "file_path": None,  # Set by caller
-            "source_code": source_code,
-            "start_line": start_line + 1,  # 1-indexed
-            "end_line": end_line,
-            "num_lines": end_line - start_line,
-            "params": params,
-            "num_params": len(params),
-            "decorators": decorators,
-            "is_method": is_method,
-            "is_nested": is_nested,
-            "parent_class": parent_class,
-            "docstring": ast.get_docstring(node),
-        }
+def _extract_decorators(self, node: ast.FunctionDef) -> List[str]:
+    """Return a list of decorator representations for a function node."""
+    decorators: List[str] = []
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Name):
+            decorators.append(decorator.id)
+        elif isinstance(decorator, ast.Attribute):
+            decorators.append(ast.dump(decorator))
+    return decorators
+
+
+def _extract_parameters(self, node: ast.FunctionDef) -> List[str]:
+    """Return a list of parameter names for a function node."""
+    return [arg.arg for arg in node.args.args]
+
+
+def _determine_method_flags(
+    self, params: List[str], parent_class: Optional[str]
+) -> tuple[bool, bool]:
+    """Return (is_method, is_nested) flags for a function."""
+    is_method = bool(params) and params[0] in ("self", "cls")
+    is_nested = parent_class is not None and not is_method
+    return is_method, is_nested
+
+
+def _extract_function_info(
+    self, node: ast.FunctionDef, parent_class: Optional[str] = None
+) -> Dict[str, Any]:
+    """Extract metadata and source code for a function definition.
+
+    Args:
+        node: AST node representing the function definition.
+        parent_class: Name of the enclosing class, if any.
+
+    Returns:
+        A dictionary containing function metadata such as name, source code,
+        line numbers, parameters, decorators, and flags indicating whether the
+        function is a method or a nested function.
+
+    Raises:
+        AttributeError: If required attributes are missing from the AST node.
+    """
+    start_line_zero_based = node.lineno - 1
+    end_line = getattr(node, "end_lineno", start_line_zero_based + 1)
+
+    source_code = self._extract_source_code(start_line_zero_based, end_line)
+    decorators = self._extract_decorators(node)
+    params = self._extract_parameters(node)
+    is_method, is_nested = self._determine_method_flags(params, parent_class)
+
+    full_name = f"{parent_class}.{node.name}" if parent_class else node.name
+
+    return {
+        "name": node.name,
+        "full_name": full_name,
+        "file_path": None,  # Set by caller
+        "source_code": source_code,
+        "start_line": start_line_zero_based + DEFAULT_START_LINE_OFFSET,
+        "end_line": end_line,
+        "num_lines": end_line - start_line_zero_based,
+        "params": params,
+        "num_params": len(params),
+        "decorators": decorators,
+        "is_method": is_method,
+        "is_nested": is_nested,
+        "parent_class": parent_class,
+        "docstring": ast.get_docstring(node),
+    }
 
     def visit_FunctionDef(self, node: ast.FunctionDef):
         # Skip __init__ and other dunder methods (they're standard)
@@ -237,41 +274,70 @@ def scan_functions(repo_path: Path) -> List[Dict]:
     return functions
 
 
-def scan_files(file_paths: List[Path], root: Optional[Path] = None) -> List[Dict]:
-    """
-    Scan a specific list of Python files (not a whole repo) and extract functions.
+import sys
+from pathlib import Path
+from typing import List, Dict, Optional, Any
+
+PYTHON_SUFFIX = ".py"
+WARN_FILE_NOT_EXIST = "  [WARN] File does not exist: {}"
+WARN_NOT_PYTHON = "  [WARN] Not a Python file: {}"
+
+
+def _resolve_path(p: Path | str) -> Path:
+    """Return an absolute, resolved Path object."""
+    return Path(p).resolve()
+
+
+def _is_valid_python_file(py_file: Path) -> bool:
+    """Check that the file exists and has a .py suffix."""
+    if not py_file.exists():
+        print(WARN_FILE_NOT_EXIST.format(py_file), file=sys.stderr)
+        return False
+    if py_file.suffix != PYTHON_SUFFIX:
+        print(WARN_NOT_PYTHON.format(py_file), file=sys.stderr)
+        return False
+    return True
+
+
+def _add_relative_path(func: Dict[str, Any], root: Optional[Path]) -> None:
+    """Add a 'rel_path' key to a function dict based on the provided root."""
+    abs_path = Path(func["file_path"])
+    if root:
+        try:
+            func["rel_path"] = str(abs_path.relative_to(root))
+            return
+        except ValueError:
+            pass
+    func["rel_path"] = func["file_path"]
+
+
+def scan_files(file_paths: List[Path], root: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """Scan a list of Python files and extract function information.
 
     Args:
         file_paths: List of paths to Python files to scan.
-        root: Optional root path for computing relative paths.
+        root: Optional root directory used to compute relative paths.
 
     Returns:
-        List of function info dicts.
-    """
-    root = Path(root).resolve() if root else None
-    all_functions = []
+        A list of dictionaries, each containing information about a discovered
+        function. Each dictionary includes at least ``file_path`` and
+        ``rel_path`` keys.
 
-    for py_file in file_paths:
-        py_file = Path(py_file).resolve()
-        if not py_file.exists():
-            print(f"  [WARN] File does not exist: {py_file}", file=sys.stderr)
-            continue
-        if not py_file.suffix == ".py":
-            print(f"  [WARN] Not a Python file: {py_file}", file=sys.stderr)
+    Raises:
+        None.
+    """
+    resolved_root = _resolve_path(root) if root else None
+    all_functions: List[Dict[str, Any]] = []
+
+    for path in file_paths:
+        py_file = _resolve_path(path)
+        if not _is_valid_python_file(py_file):
             continue
 
         functions = extract_functions_from_file(py_file)
 
-        # Add relative paths
         for func in functions:
-            abs_path = Path(func["file_path"])
-            if root:
-                try:
-                    func["rel_path"] = str(abs_path.relative_to(root))
-                except ValueError:
-                    func["rel_path"] = func["file_path"]
-            else:
-                func["rel_path"] = func["file_path"]
+            _add_relative_path(func, resolved_root)
 
         all_functions.extend(functions)
 
